@@ -17,17 +17,23 @@ module.exports = function () {
   }
 };
 
+// 模型文件路径缓存：文件路径在运行期间不变，只在首次加载时扫盘
+// 注意：模型实例仍每请求重新创建，因为部分模型/服务的构造函数可能持有请求级状态，不能跨请求共享
+let modelPaths = null;
+
 // 加载控制器
 function loadModel() {
   // 模型缓存
   let models = {};
-  let pathObj = readDirSync(process.cwd() + '/' + config.models || 'models');
+  if (modelPaths === null) {
+    modelPaths = readDirSync(process.cwd() + '/' + config.models || 'models');
+  }
   let tempObj = {};
 
-  for (let item of Object.keys(pathObj)) {
+  for (let item of Object.keys(modelPaths)) {
 
     try {
-      tempObj[item] = new (require(pathObj[item])); // 直接初始化
+      tempObj[item] = new (require(modelPaths[item])); // 直接初始化
       Object.assign(models, tempObj);
     } catch (err) {
       console.log(`加载model模块失败：${item}`);

@@ -15,12 +15,12 @@ const debug = require('debug')('koacrab');
 const convert = require('koa-convert');
 const config = require('./config/index.js');
 const pkg = require('../package.json');
-// const log = require('./log.js');
 const middleware = require('./middleware/index.js');
 const extend = require('./extend/index.js');
 const color = require('cli-color');
 const statics = require('koa-static');
 const helps = require('./tools/utils');
+const als = require('./lib/als.js');
 const aliasPlugin = require('./lib/alias');
 
 module.exports = class Application extends Koa {
@@ -76,7 +76,6 @@ module.exports = class Application extends Koa {
   errors() {
     // 监控错误日志
     let _this = this;
-    let time = helps.formatDate('', 'yyyy-MM-dd hh:mm:ss');
 
     this.koacrab.on('error', function (err, ctx) {
       // debug('捕获error：' + err);
@@ -94,6 +93,9 @@ module.exports = class Application extends Koa {
 	  let fields = ctx.request.fields;
 	  let params = method === 'GET' ? JSON.stringify(query) : JSON.stringify(fields);
 
+      // 异常发生时间：每次触发时实时获取，避免误用服务启动时间
+	  let time = helps.formatDate('', 'yyyy-MM-dd hh:mm:ss');
+
       // 邮件提醒
       let errorEmail = _this.conf.errorEmail;
       errorEmail.subject = _this.conf.errorEmail.fromName + '(error)';
@@ -109,6 +111,9 @@ module.exports = class Application extends Koa {
 
     // 捕获promise reject错误
     process.on('unhandledRejection', function (reason, promise) {
+      // 异常发生时间：每次触发时实时获取，避免误用服务启动时间
+      let time = helps.formatDate('', 'yyyy-MM-dd hh:mm:ss');
+
       // 邮件提醒
       let errorEmail = _this.conf.errorEmail;
       errorEmail.subject = _this.conf.errorEmail.fromName + '(promise)';
@@ -123,15 +128,27 @@ module.exports = class Application extends Koa {
     // 捕获未知错误
     process.on('uncaughtException', function (err) {
       debug(err)
-      // 端口冲突处理
-      if (err.message.indexOf(' EADDRINUSE ') > -1) {
+
+      // 端口冲突处理：最多重试 PORT_RETRY_MAX 次，避免端口无限自增
+      if (err && err.message && err.message.indexOf(' EADDRINUSE ') > -1) {
+        _this._portRetryCount = (_this._portRetryCount || 0) + 1;
+
+        if (_this._portRetryCount > PORT_RETRY_MAX) {
+          console.error(`koacrab: 端口冲突重试已达${PORT_RETRY_MAX}次上限，进程退出`);
+          exitWithError(_this, err, 'port-in-use');
+          return;
+        }
+
         _this.port += 1;
 
         _this.printChart();
         _this.run(_this.port);
-      } else {
-        process.exit();
+        return;
       }
+
+      // 其他未知错误：先发送异常邮件再退出，避免严重错误无任何通知
+      console.error('koacrab: uncaughtException：' + (err && err.stack || err));
+      exitWithError(_this, err, 'uncaught-exception');
     });
 
     // 捕捉中间件错误
@@ -162,8 +179,10 @@ module.exports = class Application extends Koa {
 
   // 输出当前路由及参数
   handleRouter(){
-    let router = koacrab['router'] || {};
-    let params = koacrab['params'] || {};
+    // 优先从请求级存储（ALS）读取当前请求的路由信息，避免并发请求时全局变量互相覆盖导致信息错乱
+    let store = als.getStore() || {};
+    let router = store['router'] || koacrab['router'] || {};
+    let params = (store['router'] && store['router']['parm']) || koacrab['params'] || {};
     let result = '';
     result = `router: mod=${router.mod}&ctr=${router.ctr}&act=${router.act}<br />params: `;
 
@@ -246,3 +265,30 @@ module.exports = class Application extends Koa {
     return content;
   }
 };
+
+// 端口冲突时的最大重试次数
+const PORT_RETRY_MAX = 10;
+
+// 未知错误退出前发送异常邮件，等邮件交由 SMTP 处理完毕后再退出进程
+function exitWithError(_this, err, type) {
+  try {
+    let time = helps.formatDate('', 'yyyy-MM-dd hh:mm:ss');
+    let errorEmail = _this.conf.errorEmail;
+    errorEmail.subject = _this.conf.errorEmail.fromName + `(${type})`;
+    errorEmail.html = `
+    时间：${time}<br />
+    进程：${process.pid}<br />
+    异常：${err && err.stack || err}<br/>
+    `;
+
+    helps.sendMail(errorEmail).then(() => {
+      // 邮件已交由 SMTP 处理，稍作缓冲后退出
+      setTimeout(() => process.exit(1), 500);
+    }).catch(() => {
+      process.exit(1);
+    });
+  } catch (e) {
+    // 邮件发送出错时也必须保证退出，避免进程卡死在异常状态
+    process.exit(1);
+  }
+}

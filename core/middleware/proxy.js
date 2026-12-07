@@ -11,26 +11,19 @@ module.exports = function() {
     if (ctx.proxy) return await next();
 
     ctx.proxy = function(p) {
-      return new Promise((resolve, reject) => {
-        let defaultParams = {
-          method: 'GET',
-          headers: {},
-          body: {},
-          url: ''
-        };
-        let options = Object.assign({}, defaultParams, p);
+      let defaultParams = {
+        method: 'GET',
+        headers: {},
+        body: {},
+        url: ''
+      };
+      let options = Object.assign({}, defaultParams, p);
 
-        request(options, (err, response, body) => {
-          try {
-            if (!err) {
-              resolve(body);
-            } else {
-              console.error('middleware load data error: ', err, err.stack)
-            }
-          } catch (e) {
-            console.error('proxy middleware load error: ', e)
-          }
-        });
+      // 修复：原代码失败时只打日志不 reject，导致调用方的 Promise 永久悬挂、接口超时
+      // 现在失败时 reject，异常沿 async 链向上传播，由框架错误捕获中间件统一处理
+      return request(options).catch(err => {
+        console.error('middleware load data error: ', err && err.stack || err);
+        return Promise.reject(err);
       });
     };
 

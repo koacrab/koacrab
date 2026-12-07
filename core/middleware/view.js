@@ -62,7 +62,7 @@ module.exports = function() {
 
     let options = config.nunjucksOpt || {};
 
-    let env = nunjucks.configure(process.cwd() + '/' + config.theme || 'theme', options);
+    let env = getNunjucksEnv(options);
 
     ctx.render = (...rest) => {
       let file = '';
@@ -107,6 +107,15 @@ module.exports = function() {
     await next();
   }
 };
+
+// nunjucks 环境缓存：只 configure 一次，避免每请求重复注册 loader
+let nunjucksEnv = null;
+function getNunjucksEnv(options) {
+  if (nunjucksEnv === null) {
+    nunjucksEnv = nunjucks.configure(process.cwd() + '/' + config.theme || 'theme', options);
+  }
+  return nunjucksEnv;
+}
 
 function renderJson(ctx, data) {
   ctx.type = mime['json'];

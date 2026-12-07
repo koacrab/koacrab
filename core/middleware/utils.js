@@ -43,7 +43,8 @@ function walk(dir) {
     let tempObj = {};
 
     if (stat && stat.isDirectory()) {
-      children = children.concat(walk(filePath));
+      // 修复：对象没有 concat 方法，原代码遇到子目录必然崩溃，改为合并子目录扫描结果
+      Object.assign(children, walk(filePath));
     } else {
       tempObj[baseName] = filePath;
       Object.assign(children, tempObj);
